@@ -605,8 +605,11 @@ export default function FinanceApp() {
     <div className="min-h-dvh pb-32">
       {/* Header translúcido estilo iOS */}
       <header
-        className="sticky top-0 z-20 backdrop-blur-xl border-b border-[var(--border)] px-4 pt-3.5 pb-3"
-        style={{ background: 'var(--header-bg)' }}
+        className="sticky top-0 z-20 backdrop-blur-xl border-b border-[var(--border)] px-4 pb-3"
+        style={{
+          background: 'var(--header-bg)',
+          paddingTop: 'calc(env(safe-area-inset-top) + 12px)',
+        }}
       >
         <div className="max-w-md mx-auto space-y-2.5">
           <div className="flex items-center justify-between">

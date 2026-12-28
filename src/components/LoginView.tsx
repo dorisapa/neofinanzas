@@ -50,7 +50,8 @@ export default function LoginView() {
         type="button"
         onClick={toggleTheme}
         aria-label="Cambiar tema"
-        className="fintech-card absolute top-5 right-5 p-2.5 rounded-2xl text-[var(--muted)] hover:text-[var(--fg)] transition"
+        style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}
+        className="fintech-card absolute right-5 p-2.5 rounded-2xl text-[var(--muted)] hover:text-[var(--fg)] transition"
       >
         {theme === 'dark' ? (
           <Sun className="w-4 h-4" />
