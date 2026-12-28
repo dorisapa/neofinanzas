@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
@@ -610,11 +611,16 @@ export default function FinanceApp() {
         <div className="max-w-md mx-auto space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 flex items-center justify-center text-zinc-950 font-black text-xs shadow-md shadow-emerald-500/20">
-                NF
-              </div>
-              <h1 className="text-base font-bold tracking-tight">NeoFinanzas</h1>
-            </div>
+  <Image
+    src="/logo.png"
+    alt="NeoFinanzas"
+    width={32}
+    height={32}
+    className="w-8 h-8 rounded-xl object-cover border border-white/10 shadow-md shadow-emerald-500/20"
+    priority
+  />
+  <h1 className="text-base font-bold tracking-tight">NeoFinanzas</h1>
+</div>
 
             <div className="flex items-center gap-1">
               <button

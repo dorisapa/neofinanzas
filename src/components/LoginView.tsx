@@ -1,7 +1,8 @@
 'use client';
 
+import Image from 'next/image';
 import { useEffect, useState } from 'react';
-import { Lock, Moon, Sun } from 'lucide-react';
+import { Moon, Sun } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
 type Theme = 'dark' | 'light';
@@ -60,9 +61,14 @@ export default function LoginView() {
 
       <div className="w-full max-w-sm fintech-card rounded-[30px] p-7">
         <div className="flex flex-col items-center mb-7">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 flex items-center justify-center shadow-lg shadow-emerald-500/25 mb-4">
-            <Lock className="w-6 h-6 text-zinc-950 stroke-[2.2]" />
-          </div>
+          <Image
+            src="/logo.png"
+            alt="NeoFinanzas"
+            width={64}
+            height={64}
+            className="w-16 h-16 mb-4 rounded-2xl object-cover border border-white/10 shadow-xl shadow-emerald-500/20"
+            priority
+          />
           <h1 className="text-xl font-bold tracking-tight">NeoFinanzas</h1>
           <p className="text-xs text-[var(--muted)] mt-1">
             Control privado multimoneda
