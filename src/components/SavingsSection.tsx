@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import {
+  ArrowUpFromLine,
   ChevronDown,
   ChevronUp,
   PiggyBank,
@@ -13,6 +14,8 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import type {
+  Account,
+  Category,
   Currency,
   SavingsGoal,
   SavingsGoalContribution,
@@ -23,28 +26,43 @@ interface SavingsSectionProps {
   savings: SavingsGoal[];
   members: SavingsGoalMember[];
   contributions: SavingsGoalContribution[];
+  accounts: Account[];
+  categories: Category[];
+  usdBcv: number;
+  eurBcv: number;
   currentUserId: string;
   currentUserEmail: string;
   todayVE: string;
   hideBalances: boolean;
   fmt: (amount: number, currency: Currency) => string;
+  toUsd: (amount: number, currency: Currency) => number;
   onRefresh: () => Promise<void>;
 }
+
+type WithdrawMode = 'release' | 'expense';
 
 export default function SavingsSection({
   savings,
   members,
   contributions,
+  accounts,
+  categories,
+  usdBcv,
+  eurBcv,
   currentUserId,
   currentUserEmail,
   todayVE,
   hideBalances,
   fmt,
+  toUsd,
   onRefresh,
 }: SavingsSectionProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showGoalModal, setShowGoalModal] = useState(false);
   const [sharingGoal, setSharingGoal] = useState<SavingsGoal | null>(null);
+  const [withdrawingGoal, setWithdrawingGoal] = useState<SavingsGoal | null>(
+    null
+  );
 
   // Nuevo fondo
   const [goalName, setGoalName] = useState('');
@@ -56,9 +74,204 @@ export default function SavingsSection({
   const [inviteEmail, setInviteEmail] = useState('');
   const [shareError, setShareError] = useState<string | null>(null);
   const [shareSuccess, setShareSuccess] = useState<string | null>(null);
+
+  // Retirar / usar fondo
+  const [withdrawMode, setWithdrawMode] = useState<WithdrawMode>('release');
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawDate, setWithdrawDate] = useState(todayVE);
+  const [withdrawNotes, setWithdrawNotes] = useState('');
+  const [withdrawAccountId, setWithdrawAccountId] = useState('');
+  const [withdrawCategoryId, setWithdrawCategoryId] = useState('');
+  const [withdrawAccAmount, setWithdrawAccAmount] = useState('');
+  const [withdrawError, setWithdrawError] = useState<string | null>(null);
+
   const [saving, setSaving] = useState(false);
 
   const mask = (text: string) => (hideBalances ? '•••••' : text);
+  const expenseCategories = categories.filter((c) => c.type === 'expense');
+
+  function estimateAccountAmount(
+    amountInGoal: number,
+    goalCurrency: Currency,
+    accCurrency: Currency
+  ): number {
+    if (goalCurrency === accCurrency) return amountInGoal;
+    const inUsd = toUsd(amountInGoal, goalCurrency);
+    if (accCurrency === 'USD' || accCurrency === 'USDT') return inUsd;
+    if (accCurrency === 'VES') {
+      return usdBcv > 0 ? inUsd * usdBcv : amountInGoal;
+    }
+    if (accCurrency === 'EUR') {
+      return usdBcv > 0 && eurBcv > 0 ? inUsd * (usdBcv / eurBcv) : inUsd;
+    }
+    return amountInGoal;
+  }
+
+  function openWithdrawModal(goal: SavingsGoal) {
+    const preferredAcc =
+      accounts.find((a) => a.currency === goal.currency) || accounts[0];
+    setWithdrawingGoal(goal);
+    setWithdrawMode('release');
+    setWithdrawAmount('');
+    setWithdrawDate(todayVE);
+    setWithdrawNotes('');
+    setWithdrawAccountId(preferredAcc?.id || '');
+    setWithdrawCategoryId(expenseCategories[0]?.id || '');
+    setWithdrawAccAmount('');
+    setWithdrawError(null);
+  }
+
+  function handleWithdrawAmountChange(val: string) {
+    setWithdrawAmount(val);
+    setWithdrawError(null);
+    if (!withdrawingGoal) return;
+    const acc = accounts.find((a) => a.id === withdrawAccountId);
+    const num = Number(val);
+    if (acc && num > 0 && acc.currency !== withdrawingGoal.currency) {
+      setWithdrawAccAmount(
+        estimateAccountAmount(num, withdrawingGoal.currency, acc.currency).toFixed(
+          2
+        )
+      );
+    } else if (!val) {
+      setWithdrawAccAmount('');
+    }
+  }
+
+  function handleWithdrawAccountChange(nextAccId: string) {
+    setWithdrawAccountId(nextAccId);
+    if (!withdrawingGoal) return;
+    const acc = accounts.find((a) => a.id === nextAccId);
+    const num = Number(withdrawAmount);
+    if (acc && num > 0 && acc.currency !== withdrawingGoal.currency) {
+      setWithdrawAccAmount(
+        estimateAccountAmount(num, withdrawingGoal.currency, acc.currency).toFixed(
+          2
+        )
+      );
+    } else {
+      setWithdrawAccAmount('');
+    }
+  }
+
+  async function handleWithdrawGoal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!withdrawingGoal) return;
+
+    const amountNum = Number(withdrawAmount);
+    if (!amountNum || amountNum <= 0) return;
+
+    if (amountNum > Number(withdrawingGoal.current_amount)) {
+      setWithdrawError('El monto supera lo disponible en este fondo.');
+      return;
+    }
+
+    setSaving(true);
+    setWithdrawError(null);
+
+    let createdTxId: string | null = null;
+
+    if (withdrawMode === 'expense') {
+      const acc = accounts.find((a) => a.id === withdrawAccountId);
+      if (!acc) {
+        setWithdrawError('Selecciona una cuenta para descontar el gasto.');
+        setSaving(false);
+        return;
+      }
+
+      const accAmountNum =
+        acc.currency === withdrawingGoal.currency
+          ? amountNum
+          : Number(withdrawAccAmount);
+
+      if (!accAmountNum || accAmountNum <= 0) {
+        setWithdrawError('Indica el monto exacto descontado de la cuenta.');
+        setSaving(false);
+        return;
+      }
+
+      const currency = acc.currency;
+      const usedRate =
+        currency === 'VES'
+          ? withdrawingGoal.currency === 'USD' ||
+            withdrawingGoal.currency === 'USDT'
+            ? Number((accAmountNum / amountNum).toFixed(4))
+            : usdBcv || 1
+          : 1;
+      const rateSource =
+        currency === 'VES'
+          ? Math.abs(usedRate - usdBcv) < 0.01
+            ? 'USD_BCV'
+            : 'MANUAL'
+          : currency;
+      const amountUsd =
+        currency === 'VES'
+          ? usdBcv > 0
+            ? Number((accAmountNum / usdBcv).toFixed(2))
+            : 0
+          : Number(toUsd(accAmountNum, currency).toFixed(2));
+
+      const txNote = withdrawNotes.trim()
+        ? `${withdrawNotes.trim()} (Fondo: ${withdrawingGoal.name})`
+        : `Uso de fondo: ${withdrawingGoal.name}`;
+
+      const { data: createdTx, error: txError } = await supabase
+        .from('transactions')
+        .insert({
+          tx_date: withdrawDate,
+          type: 'expense',
+          account_id: acc.id,
+          amount: accAmountNum,
+          currency,
+          exchange_rate: usedRate,
+          rate_source: rateSource,
+          amount_usd: amountUsd,
+          destination_account_id: null,
+          destination_amount: null,
+          category_id: withdrawCategoryId || null,
+          savings_goal_id: withdrawingGoal.id,
+          notes: txNote,
+        })
+        .select('id')
+        .single();
+
+      if (txError || !createdTx) {
+        setWithdrawError('No se pudo registrar el gasto en la cuenta.');
+        setSaving(false);
+        return;
+      }
+      createdTxId = createdTx.id;
+    }
+
+    const { error: contribError } = await supabase
+      .from('savings_goal_contributions')
+      .insert({
+        goal_id: withdrawingGoal.id,
+        user_email: currentUserEmail || 'Usuario',
+        amount: amountNum,
+        type: 'withdrawal',
+        tx_date: withdrawDate,
+        transaction_id: createdTxId,
+        notes:
+          withdrawNotes.trim() ||
+          (withdrawMode === 'expense'
+            ? 'Gasto desde fondo'
+            : 'Retiro a disponible'),
+      });
+
+    if (contribError) {
+      if (createdTxId) {
+        await supabase.from('transactions').delete().eq('id', createdTxId);
+      }
+      setWithdrawError('No se pudo registrar el retiro en el fondo.');
+      setSaving(false);
+      return;
+    }
+
+    setWithdrawingGoal(null);
+    setSaving(false);
+    await onRefresh();
+  }
 
   async function handleCreateGoal(e: React.FormEvent) {
     e.preventDefault();
@@ -137,6 +350,8 @@ export default function SavingsSection({
     await onRefresh();
   }
 
+  const selectedWithdrawAcc = accounts.find((a) => a.id === withdrawAccountId);
+
   return (
     <section className="space-y-3.5">
       <div className="flex items-center justify-between">
@@ -156,7 +371,8 @@ export default function SavingsSection({
       {savings.length === 0 ? (
         <div className="fintech-card rounded-3xl p-8 text-center">
           <p className="text-xs text-[var(--muted)]">
-            Crea tu primer fondo (ej: Fondo de Emergencia o Viaje) y compártelo si deseas ahorrar en conjunto.
+            Crea tu primer fondo (ej: Fondo de Emergencia o Viaje) y compártelo
+            si deseas ahorrar en conjunto.
           </p>
         </div>
       ) : (
@@ -299,35 +515,46 @@ export default function SavingsSection({
                   )}
                 </div>
 
-                {/* Panel desplegable: compartir, miembros e historial */}
+                {/* Panel desplegable: retirar, compartir, miembros e historial */}
                 {isOpen && (
                   <div
                     className="border-t border-[var(--border)] px-4 py-3.5 space-y-3"
                     style={{ background: 'var(--surface-2)' }}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      {isOwner ? (
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <button
-                          onClick={() => {
-                            setSharingGoal(g);
-                            setInviteEmail('');
-                            setShareError(null);
-                            setShareSuccess(null);
-                          }}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition"
+                          onClick={() => openWithdrawModal(g)}
+                          disabled={Number(g.current_amount) <= 0}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition disabled:opacity-40"
                           style={{
-                            background: 'var(--sky-soft)',
-                            color: 'var(--sky-text)',
+                            background: 'var(--amber-soft)',
+                            color: 'var(--amber-text)',
                           }}
                         >
-                          <Share2 className="w-3.5 h-3.5" />
-                          Compartir fondo
+                          <ArrowUpFromLine className="w-3.5 h-3.5" />
+                          Retirar / Usar
                         </button>
-                      ) : (
-                        <span className="text-[11px] text-[var(--muted)]">
-                          Fondo compartido contigo
-                        </span>
-                      )}
+
+                        {isOwner && (
+                          <button
+                            onClick={() => {
+                              setSharingGoal(g);
+                              setInviteEmail('');
+                              setShareError(null);
+                              setShareSuccess(null);
+                            }}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition"
+                            style={{
+                              background: 'var(--sky-soft)',
+                              color: 'var(--sky-text)',
+                            }}
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            Compartir
+                          </button>
+                        )}
+                      </div>
 
                       {isOwner ? (
                         <button
@@ -390,11 +617,11 @@ export default function SavingsSection({
                       </div>
                     )}
 
-                    {/* Últimos aportes */}
+                    {/* Últimos movimientos */}
                     {goalContribs.length > 0 && (
                       <div className="space-y-1.5">
                         <p className="text-[11px] font-medium text-[var(--muted)]">
-                          Últimos aportes
+                          Últimos movimientos
                         </p>
                         {goalContribs.slice(0, 6).map((c) => (
                           <div
@@ -433,6 +660,200 @@ export default function SavingsSection({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* MODAL: RETIRAR / USAR FONDO */}
+      {withdrawingGoal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center">
+          <div className="w-full max-w-md bg-[var(--surface-solid)] border-t sm:border border-[var(--border)] rounded-t-[32px] sm:rounded-[32px] p-5 pb-7 max-h-[92dvh] overflow-y-auto shadow-2xl">
+            <div className="w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto mb-4 sm:hidden" />
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <h3 className="text-base font-bold">Usar fondo</h3>
+                <p className="text-xs text-[var(--muted)]">
+                  {withdrawingGoal.name} • Disponible:{' '}
+                  {mask(
+                    fmt(withdrawingGoal.current_amount, withdrawingGoal.currency)
+                  )}
+                </p>
+              </div>
+              <button
+                onClick={() => setWithdrawingGoal(null)}
+                className="p-1.5 rounded-xl text-[var(--muted)] hover:bg-[var(--surface-2)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleWithdrawGoal} className="space-y-3.5">
+              {/* Modo de retiro */}
+              <div
+                className="grid grid-cols-2 gap-1 p-1 rounded-2xl border border-[var(--border)]"
+                style={{ background: 'var(--surface-input)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setWithdrawMode('release')}
+                  className={`py-2 px-2 rounded-xl text-xs font-semibold transition ${
+                    withdrawMode === 'release'
+                      ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-zinc-950 shadow-sm'
+                      : 'text-[var(--muted)]'
+                  }`}
+                >
+                  Liberar al disponible
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWithdrawMode('expense')}
+                  disabled={accounts.length === 0}
+                  className={`py-2 px-2 rounded-xl text-xs font-semibold transition disabled:opacity-40 ${
+                    withdrawMode === 'expense'
+                      ? 'bg-gradient-to-r from-rose-400 to-amber-400 text-zinc-950 shadow-sm'
+                      : 'text-[var(--muted)]'
+                  }`}
+                >
+                  Pagar gasto ahora
+                </button>
+              </div>
+
+              <p className="text-[11px] text-[var(--muted)] leading-relaxed">
+                {withdrawMode === 'release'
+                  ? 'Baja el saldo del fondo y libera ese monto en tu disponible para gastar (sin modificar tus cuentas).'
+                  : 'Baja el saldo del fondo y descuenta el gasto de tu cuenta al mismo tiempo, manteniendo intacto tu disponible del mes.'}
+              </p>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+                    Monto ({withdrawingGoal.currency})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={withdrawAmount}
+                    onChange={(e) => handleWithdrawAmountChange(e.target.value)}
+                    placeholder="0.00"
+                    className="fintech-input w-full rounded-2xl px-3.5 py-2.5 text-base font-bold tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+                    Fecha
+                  </label>
+                  <input
+                    type="date"
+                    value={withdrawDate}
+                    onChange={(e) => setWithdrawDate(e.target.value)}
+                    className="fintech-input w-full rounded-2xl px-3 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              {withdrawMode === 'expense' && (
+                <div
+                  className="border border-[var(--border)] rounded-2xl p-3.5 space-y-3"
+                  style={{ background: 'var(--surface-2)' }}
+                >
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+                      Cuenta con la que pagaste
+                    </label>
+                    <select
+                      value={withdrawAccountId}
+                      onChange={(e) =>
+                        handleWithdrawAccountChange(e.target.value)
+                      }
+                      required
+                      className="fintech-input w-full rounded-xl px-3 py-2 text-sm"
+                    >
+                      {accounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name} ({acc.currency})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedWithdrawAcc &&
+                    selectedWithdrawAcc.currency !==
+                      withdrawingGoal.currency && (
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+                          Monto descontado en {selectedWithdrawAcc.currency}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          required
+                          value={withdrawAccAmount}
+                          onChange={(e) => setWithdrawAccAmount(e.target.value)}
+                          placeholder="0.00"
+                          className="fintech-input w-full rounded-xl px-3 py-2 text-sm font-semibold tabular-nums"
+                        />
+                      </div>
+                    )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+                      Categoría del gasto
+                    </label>
+                    <select
+                      value={withdrawCategoryId}
+                      onChange={(e) => setWithdrawCategoryId(e.target.value)}
+                      className="fintech-input w-full rounded-xl px-3 py-2 text-sm"
+                    >
+                      {expenseCategories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+                  Motivo (ej: Emergencia médica, Caucho)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={withdrawNotes}
+                  onChange={(e) => setWithdrawNotes(e.target.value)}
+                  placeholder="¿Para qué usaste este dinero?"
+                  className="fintech-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+                />
+              </div>
+
+              {withdrawError && (
+                <p
+                  className="text-xs rounded-xl px-3 py-2"
+                  style={{
+                    background: 'var(--rose-soft)',
+                    color: 'var(--rose-text)',
+                  }}
+                >
+                  {withdrawError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full bg-gradient-to-r from-amber-400 to-orange-400 text-zinc-950 font-semibold py-3.5 rounded-2xl shadow-lg shadow-amber-500/20 disabled:opacity-50"
+              >
+                {saving
+                  ? 'Registrando...'
+                  : withdrawMode === 'expense'
+                    ? 'Retirar y registrar gasto'
+                    : 'Confirmar retiro del fondo'}
+              </button>
+            </form>
+          </div>
         </div>
       )}
 
@@ -504,7 +925,9 @@ export default function SavingsSection({
             <div className="flex items-center justify-between mb-3">
               <div>
                 <h3 className="text-base font-bold">Compartir fondo</h3>
-                <p className="text-xs text-[var(--muted)]">{sharingGoal.name}</p>
+                <p className="text-xs text-[var(--muted)]">
+                  {sharingGoal.name}
+                </p>
               </div>
               <button
                 onClick={() => setSharingGoal(null)}
@@ -515,7 +938,8 @@ export default function SavingsSection({
             </div>
 
             <p className="text-xs text-[var(--muted)] mb-4">
-              Escribe el correo con el que la otra persona inicia sesión. Solo verá este fondo y sus aportes, nunca tus cuentas ni gastos.
+              Escribe el correo con el que la otra persona inicia sesión. Solo
+              verá este fondo y sus aportes, nunca tus cuentas ni gastos.
             </p>
 
             <form onSubmit={handleShareGoal} className="space-y-3">

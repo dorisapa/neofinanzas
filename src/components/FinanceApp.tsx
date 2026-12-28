@@ -559,6 +559,11 @@ export default function FinanceApp() {
 
   async function handleDeleteTx(tx: Transaction) {
     if (!confirm('¿Eliminar este movimiento?')) return;
+    await supabase
+      .from('savings_goal_contributions')
+      .delete()
+      .eq('transaction_id', tx.id);
+
     const { error } = await supabase
       .from('transactions')
       .delete()
@@ -873,6 +878,9 @@ export default function FinanceApp() {
               <div className="space-y-2">
                 {visibleTransactions.map((tx) => {
                   const acc = accounts.find((a) => a.id === tx.account_id);
+                  const destAcc = tx.destination_account_id
+                    ? accounts.find((a) => a.id === tx.destination_account_id)
+                    : null;
                   const cat = categories.find((c) => c.id === tx.category_id);
                   const goal = savings.find((g) => g.id === tx.savings_goal_id);
 
@@ -917,7 +925,11 @@ export default function FinanceApp() {
                         <div className="min-w-0">
                           <p className="text-sm font-semibold truncate">{title}</p>
                           <p className="text-[11px] text-[var(--muted)] truncate">
-                            {acc?.name || 'Cuenta'} • {tx.tx_date}
+                            {acc?.name || 'Cuenta'}
+                            {tx.type === 'transfer' && destAcc
+                              ? ` → ${destAcc.name}`
+                              : ''}{' '}
+                            • {tx.tx_date}
                             {tx.notes ? ` • ${tx.notes}` : ''}
                           </p>
                         </div>
@@ -942,11 +954,22 @@ export default function FinanceApp() {
                                   tx.currency
                                 )}`}
                           </p>
-                          {tx.currency !== 'USD' && (
-                            <p className="text-[10px] text-[var(--subtle)] tabular-nums">
-                              ≈ {mask(fmt(tx.amount_usd, 'USD'))}
-                            </p>
-                          )}
+                          {tx.type === 'transfer' &&
+destAcc &&
+tx.destination_amount !== null ? (
+  <p
+    className="text-[10px] font-semibold tabular-nums"
+    style={{ color: 'var(--accent-text)' }}
+  >
+    → +{mask(fmt(tx.destination_amount, destAcc.currency))}
+  </p>
+) : (
+  tx.currency !== 'USD' && (
+    <p className="text-[10px] text-[var(--subtle)] tabular-nums">
+      ≈ {mask(fmt(tx.amount_usd, 'USD'))}
+    </p>
+  )
+)}
                         </div>
                         <button
                           onClick={() => handleDeleteTx(tx)}
@@ -1040,11 +1063,16 @@ export default function FinanceApp() {
             savings={savings}
             members={goalMembers}
             contributions={goalContributions}
+            accounts={accounts}
+            categories={categories}
+            usdBcv={usdBcv}
+            eurBcv={eurBcv}
             currentUserId={currentUserId}
             currentUserEmail={currentUserEmail}
             todayVE={todayVE()}
             hideBalances={hideBalances}
             fmt={fmt}
+            toUsd={toUsd}
             onRefresh={loadData}
           />
         )}
@@ -1174,7 +1202,14 @@ export default function FinanceApp() {
                   </label>
                   <select
                     value={txAccountId}
-                    onChange={(e) => setTxAccountId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setTxAccountId(nextId);
+                      if (nextId === txDestAccountId) {
+                        const other = accounts.find((a) => a.id !== nextId);
+                        setTxDestAccountId(other?.id || '');
+                      }
+                    }}
                     className="fintech-input w-full rounded-2xl px-3 py-2.5 text-sm"
                   >
                     {accounts.map((acc) => (
@@ -1371,41 +1406,68 @@ export default function FinanceApp() {
                     Necesitas al menos 2 cuentas para registrar un cambio o transferencia.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-[var(--muted)] mb-1">
-                        Cuenta destino
-                      </label>
-                      <select
-                        value={txDestAccountId}
-                        onChange={(e) => setTxDestAccountId(e.target.value)}
-                        required
-                        className="fintech-input w-full rounded-2xl px-3 py-2.5 text-sm"
-                      >
-                        {accounts
-                          .filter((a) => a.id !== txAccountId)
-                          .map((acc) => (
-                            <option key={acc.id} value={acc.id}>
-                              {acc.name} ({acc.currency})
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-[var(--muted)] mb-1">
-                        Monto recibido
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        required
-                        value={txDestAmount}
-                        onChange={(e) => setTxDestAmount(e.target.value)}
-                        placeholder="Ej: Bs recibidos"
-                        className="fintech-input w-full rounded-2xl px-3 py-2.5 text-sm tabular-nums"
-                      />
-                    </div>
-                  </div>
+                  <div className="space-y-2">
+  <div className="grid grid-cols-2 gap-3">
+    <div>
+      <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+        Cuenta destino
+      </label>
+      <select
+        value={txDestAccountId}
+        onChange={(e) => setTxDestAccountId(e.target.value)}
+        required
+        className="fintech-input w-full rounded-2xl px-3 py-2.5 text-sm"
+      >
+        {accounts
+          .filter((a) => a.id !== txAccountId)
+          .map((acc) => (
+            <option key={acc.id} value={acc.id}>
+              {acc.name} ({acc.currency})
+            </option>
+          ))}
+      </select>
+    </div>
+    <div>
+      <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+        Monto recibido
+      </label>
+      <input
+        type="number"
+        step="0.01"
+        required
+        value={txDestAmount}
+        onChange={(e) => setTxDestAmount(e.target.value)}
+        placeholder="Ej: Bs recibidos"
+        className="fintech-input w-full rounded-2xl px-3 py-2.5 text-sm tabular-nums"
+      />
+    </div>
+  </div>
+  {(() => {
+    const destAcc = accounts.find((a) => a.id === txDestAccountId);
+    const srcNum = Number(txAmount);
+    const dstNum = Number(txDestAmount);
+    if (
+      selectedAccount &&
+      destAcc &&
+      selectedAccount.currency !== destAcc.currency &&
+      srcNum > 0 &&
+      dstNum > 0
+    ) {
+      const implied =
+        destAcc.currency === 'VES'
+          ? `${(dstNum / srcNum).toFixed(2)} Bs / ${selectedAccount.currency}`
+          : selectedAccount.currency === 'VES'
+            ? `${(srcNum / dstNum).toFixed(2)} Bs / ${destAcc.currency}`
+            : `1 ${selectedAccount.currency} = ${(dstNum / srcNum).toFixed(4)} ${destAcc.currency}`;
+      return (
+        <p className="text-[11px] text-[var(--muted)] tabular-nums">
+          Tasa real del cambio: <strong>{implied}</strong>
+        </p>
+      );
+    }
+    return null;
+  })()}
+</div>
                 ))}
 
               <div>
