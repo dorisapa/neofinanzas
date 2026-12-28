@@ -281,15 +281,23 @@ export default function SavingsSection({
     const initialNum = Math.max(0, Number(goalInitial || 0));
 
     const { data: created, error } = await supabase
-      .from('savings_goals')
-      .insert({
-        name: goalName.trim(),
-        currency: goalCurrency,
-        target_amount: Number(goalTarget),
-        current_amount: 0,
-      })
-      .select('id')
-      .single();
+    .from('savings_goals')
+    .insert({
+      user_id: currentUserId || undefined,
+      name: goalName.trim(),
+      currency: goalCurrency,
+      target_amount: Number(goalTarget),
+      current_amount: 0,
+      is_archived: false,
+    })
+    .select('id')
+    .single();
+
+  if (error) {
+    alert(`No se pudo crear el fondo: ${error.message}`);
+    setSaving(false);
+    return;
+  }
 
     if (!error && created && initialNum > 0) {
       await supabase.from('savings_goal_contributions').insert({
