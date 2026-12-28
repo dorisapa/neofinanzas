@@ -4,6 +4,10 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'NeoFinanzas',
   description: 'Control personal de ingresos, gastos, ahorros y deudas multimoneda',
+  icons: {
+    icon: '/logo.png',
+    apple: '/logo.png',
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
