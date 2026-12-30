@@ -14,6 +14,7 @@ import {
   LayoutGrid,
   LogOut,
   Moon,
+  Pencil,
   PiggyBank,
   Plus,
   RefreshCw,
@@ -153,6 +154,7 @@ export default function FinanceApp() {
   // Modales
   const [showTxModal, setShowTxModal] = useState(false);
   const [showAccountModal, setShowAccountModal] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
 
   // Formulario de movimiento
   const [txType, setTxType] = useState<TxType>('expense');
@@ -278,7 +280,11 @@ export default function FinanceApp() {
     const loadedAccounts = (accRes.data || []) as Account[];
     setAccounts(loadedAccounts);
     if (loadedAccounts.length > 0) {
-      setTxAccountId((prev) => prev || loadedAccounts[0].id);
+      setTxAccountId((prev) =>
+        loadedAccounts.some((a) => a.id === prev) ? prev : loadedAccounts[0].id
+      );
+    } else {
+      setTxAccountId('');
     }
 
     let loadedCategories = (catRes.data || []) as Category[];
@@ -352,20 +358,15 @@ export default function FinanceApp() {
       const myContribs = goalContributions.filter(
         (c) => c.goal_id === g.id && c.user_id === currentUserId
       );
-      const myAmount =
-        myContribs.length > 0
-          ? Math.max(
-              0,
-              myContribs.reduce(
-                (s, c) =>
-                  s +
-                  (c.type === 'deposit' ? Number(c.amount) : -Number(c.amount)),
-                0
-              )
-            )
-          : g.user_id === currentUserId
-            ? Number(g.current_amount)
-            : 0;
+      const myNet = Math.max(
+        0,
+        myContribs.reduce(
+          (s, c) =>
+            s + (c.type === 'deposit' ? Number(c.amount) : -Number(c.amount)),
+          0
+        )
+      );
+      const myAmount = Math.min(Number(g.current_amount), myNet);
       return sum + toUsd(myAmount, g.currency);
     }, 0);
   }, [savings, goalContributions, currentUserId, toUsd]);
@@ -585,20 +586,109 @@ export default function FinanceApp() {
     }
   }
 
-  async function handleCreateAccount(e: React.FormEvent) {
+  function accountHasTransactions(accountId: string): boolean {
+    return transactions.some(
+      (tx) =>
+        tx.account_id === accountId || tx.destination_account_id === accountId
+    );
+  }
+
+  function openNewAccountModal() {
+    setEditingAccount(null);
+    setAccName('');
+    setAccCurrency('USD');
+    setAccType('bank');
+    setAccInitial('0');
+    setShowAccountModal(true);
+  }
+
+  function openEditAccountModal(acc: Account) {
+    setEditingAccount(acc);
+    setAccName(acc.name);
+    setAccCurrency(acc.currency);
+    setAccType(acc.account_type);
+    setAccInitial(String(acc.initial_balance ?? 0));
+    setShowAccountModal(true);
+  }
+
+  async function handleSaveAccount(e: React.FormEvent) {
     e.preventDefault();
     if (!accName.trim()) return;
     setSaving(true);
-    await supabase.from('accounts').insert({
-      name: accName.trim(),
-      currency: accCurrency,
-      account_type: accType,
-      initial_balance: Number(accInitial || 0),
-    });
+
+    if (editingAccount) {
+      const hasTx = accountHasTransactions(editingAccount.id);
+      const { error } = await supabase
+        .from('accounts')
+        .update({
+          name: accName.trim(),
+          currency: hasTx ? editingAccount.currency : accCurrency,
+          account_type: accType,
+          initial_balance: Number(accInitial || 0),
+        })
+        .eq('id', editingAccount.id);
+
+      if (error) {
+        alert(`No se pudo actualizar la cuenta: ${error.message}`);
+        setSaving(false);
+        return;
+      }
+    } else {
+      const { error } = await supabase.from('accounts').insert({
+        name: accName.trim(),
+        currency: accCurrency,
+        account_type: accType,
+        initial_balance: Number(accInitial || 0),
+      });
+
+      if (error) {
+        alert(`No se pudo crear la cuenta: ${error.message}`);
+        setSaving(false);
+        return;
+      }
+    }
+
+    setEditingAccount(null);
     setAccName('');
     setAccInitial('0');
     setShowAccountModal(false);
     setSaving(false);
+    await loadData();
+  }
+
+  async function handleDeleteAccount(acc: Account) {
+    const hasTx = accountHasTransactions(acc.id);
+
+    if (hasTx) {
+      const ok = confirm(
+        `"${acc.name}" ya tiene movimientos registrados. ¿Deseas archivarla para ocultarla sin perder tu historial?`
+      );
+      if (!ok) return;
+
+      const { error } = await supabase
+        .from('accounts')
+        .update({ is_active: false })
+        .eq('id', acc.id);
+
+      if (error) {
+        alert(`No se pudo archivar la cuenta: ${error.message}`);
+        return;
+      }
+    } else {
+      const ok = confirm(`¿Eliminar definitivamente la cuenta "${acc.name}"?`);
+      if (!ok) return;
+
+      const { error } = await supabase
+        .from('accounts')
+        .delete()
+        .eq('id', acc.id);
+
+      if (error) {
+        alert(`No se pudo eliminar la cuenta: ${error.message}`);
+        return;
+      }
+    }
+
     await loadData();
   }
 
@@ -780,7 +870,7 @@ export default function FinanceApp() {
                   Ej: Banesco Bs, Efectivo USD o Binance para empezar a registrar movimientos.
                 </p>
                 <button
-                  onClick={() => setShowAccountModal(true)}
+                  onClick={openNewAccountModal}
                   className="mt-3.5 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-400 text-zinc-950 text-xs font-semibold shadow-md shadow-emerald-500/20"
                 >
                   + Agregar cuenta
@@ -993,7 +1083,7 @@ tx.destination_amount !== null ? (
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold tracking-tight">Mis Cuentas</h2>
               <button
-                onClick={() => setShowAccountModal(true)}
+                onClick={openNewAccountModal}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-semibold transition"
                 style={{
                   background: 'var(--accent-soft)',
@@ -1039,15 +1129,35 @@ tx.destination_amount !== null ? (
                           </p>
                         </div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <p className="text-lg font-bold tabular-nums">
-                          {mask(fmt(bal, acc.currency))}
-                        </p>
-                        {acc.currency !== 'USD' && (
-                          <p className="text-[11px] text-white/60 tabular-nums">
-                            ≈ {mask(fmt(toUsd(bal, acc.currency), 'USD'))}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <p className="text-lg font-bold tabular-nums">
+                            {mask(fmt(bal, acc.currency))}
                           </p>
-                        )}
+                          {acc.currency !== 'USD' && (
+                            <p className="text-[11px] text-white/60 tabular-nums">
+                              ≈ {mask(fmt(toUsd(bal, acc.currency), 'USD'))}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-1 pl-1 border-l border-white/10">
+                          <button
+                            type="button"
+                            onClick={() => openEditAccountModal(acc)}
+                            className="p-1.5 rounded-lg text-white/70 hover:text-white hover:bg-white/10 transition"
+                            aria-label="Editar cuenta"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAccount(acc)}
+                            className="p-1.5 rounded-lg text-white/70 hover:text-rose-300 hover:bg-white/10 transition"
+                            aria-label="Eliminar cuenta"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1499,20 +1609,25 @@ tx.destination_amount !== null ? (
         </div>
       )}
 
-      {/* MODAL: NUEVA CUENTA */}
+      {/* MODAL: NUEVA / EDITAR CUENTA */}
       {showAccountModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[var(--surface-solid)] border border-[var(--border)] rounded-[28px] p-5 shadow-2xl">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold">Nueva cuenta</h3>
+              <h3 className="text-base font-bold">
+                {editingAccount ? 'Editar cuenta' : 'Nueva cuenta'}
+              </h3>
               <button
-                onClick={() => setShowAccountModal(false)}
+                onClick={() => {
+                  setShowAccountModal(false);
+                  setEditingAccount(null);
+                }}
                 className="p-1.5 rounded-xl text-[var(--muted)] hover:bg-[var(--surface-2)]"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleCreateAccount} className="space-y-3.5">
+            <form onSubmit={handleSaveAccount} className="space-y-3.5">
               <input
                 type="text"
                 required
@@ -1524,8 +1639,12 @@ tx.destination_amount !== null ? (
               <div className="grid grid-cols-2 gap-3">
                 <select
                   value={accCurrency}
+                  disabled={
+                    Boolean(editingAccount) &&
+                    accountHasTransactions(editingAccount!.id)
+                  }
                   onChange={(e) => setAccCurrency(e.target.value as Currency)}
-                  className="fintech-input rounded-2xl px-3 py-2.5 text-sm"
+                  className="fintech-input rounded-2xl px-3 py-2.5 text-sm disabled:opacity-50"
                 >
                   <option value="USD">USD ($)</option>
                   <option value="VES">Bolívares (Bs)</option>
@@ -1543,20 +1662,34 @@ tx.destination_amount !== null ? (
                   <option value="other">Otro</option>
                 </select>
               </div>
-              <input
-                type="number"
-                step="0.01"
-                placeholder="Saldo inicial"
-                value={accInitial}
-                onChange={(e) => setAccInitial(e.target.value)}
-                className="fintech-input w-full rounded-2xl px-3.5 py-2.5 text-sm tabular-nums"
-              />
+              {editingAccount && accountHasTransactions(editingAccount.id) && (
+                <p className="text-[11px] text-[var(--muted)]">
+                  La moneda no puede cambiarse porque esta cuenta ya tiene movimientos.
+                </p>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-[var(--muted)] mb-1">
+                  Saldo inicial
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="Saldo inicial"
+                  value={accInitial}
+                  onChange={(e) => setAccInitial(e.target.value)}
+                  className="fintech-input w-full rounded-2xl px-3.5 py-2.5 text-sm tabular-nums"
+                />
+              </div>
               <button
                 type="submit"
                 disabled={saving}
-                className="w-full bg-gradient-to-r from-emerald-400 to-teal-400 text-zinc-950 font-semibold py-3 rounded-2xl"
+                className="w-full bg-gradient-to-r from-emerald-400 to-teal-400 text-zinc-950 font-semibold py-3 rounded-2xl disabled:opacity-50"
               >
-                Crear cuenta
+                {saving
+                  ? 'Guardando...'
+                  : editingAccount
+                    ? 'Guardar cambios'
+                    : 'Crear cuenta'}
               </button>
             </form>
           </div>

@@ -73,6 +73,7 @@ export default function DebtsSection({
   onRefresh,
 }: DebtsSectionProps) {
   const [viewDir, setViewDir] = useState<DebtDirection>('owed');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'paid'>('active');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [payTarget, setPayTarget] = useState<PayTarget | null>(null);
@@ -90,7 +91,9 @@ export default function DebtsSection({
   const [initialPayment, setInitialPayment] = useState('0');
   const [installmentsCount, setInstallmentsCount] = useState('3');
   const [alreadyPaidCount, setAlreadyPaidCount] = useState('0');
-  const [frequency, setFrequency] = useState<'biweekly' | 'monthly'>('biweekly');
+  const [frequency, setFrequency] = useState<
+    'biweekly' | 'every_15_days' | 'monthly'
+  >('biweekly');
   const [startDate, setStartDate] = useState(todayVE);
 
   // Registro opcional en cuentas al crear
@@ -153,10 +156,22 @@ export default function DebtsSection({
     return { totalOwedUsd: owed, totalLentUsd: lent };
   }, [pendingInstallments, debts, toUsd]);
 
-  const filteredDebts = useMemo(
+  const dirDebts = useMemo(
     () => debts.filter((d) => getDir(d) === viewDir),
     [debts, viewDir]
   );
+
+  const activeDebts = useMemo(
+    () => dirDebts.filter((d) => d.status !== 'paid'),
+    [dirDebts]
+  );
+
+  const paidDebts = useMemo(
+    () => dirDebts.filter((d) => d.status === 'paid'),
+    [dirDebts]
+  );
+
+  const visibleDebts = statusFilter === 'active' ? activeDebts : paidDebts;
 
   const nextDue = useMemo(() => {
     return (
@@ -333,6 +348,12 @@ export default function DebtsSection({
       })
       .select('*')
       .single();
+      
+    if (error) {
+      alert(`No se pudo crear la deuda: ${error.message}`);
+      setSaving(false);
+      return;
+    }
 
     if (!error && createdDebt) {
       if (isFlexible) {
@@ -354,7 +375,9 @@ export default function DebtsSection({
           const dueDate =
             frequency === 'biweekly'
               ? addDays(startDate, num * 14)
-              : addMonths(startDate, num);
+              : frequency === 'every_15_days'
+                ? addDays(startDate, num * 15)
+                : addMonths(startDate, num);
           const isAlreadyPaid = num <= paidNum;
 
           return {
@@ -431,6 +454,7 @@ export default function DebtsSection({
       }
 
       setViewDir(newDir);
+      setStatusFilter('active');
       setExpandedId(createdDebt.id);
       setShowNewModal(false);
       await onRefresh();
@@ -528,6 +552,7 @@ export default function DebtsSection({
       }
     }
 
+    setStatusFilter('active');
     setAddingDebt(null);
     setSaving(false);
     await onRefresh();
@@ -694,6 +719,7 @@ export default function DebtsSection({
           type="button"
           onClick={() => {
             setViewDir('owed');
+            setStatusFilter('active');
             setExpandedId(null);
           }}
           className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-semibold transition ${
@@ -709,6 +735,7 @@ export default function DebtsSection({
           type="button"
           onClick={() => {
             setViewDir('lent');
+            setStatusFilter('active');
             setExpandedId(null);
           }}
           className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-semibold transition ${
@@ -812,23 +839,61 @@ export default function DebtsSection({
         )}
       </div>
 
+      {/* Filtro: Activas vs Historial (Pagadas / Cobradas) */}
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter('active');
+            setExpandedId(null);
+          }}
+          className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition ${
+            statusFilter === 'active'
+              ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
+              : 'border-[var(--border)] text-[var(--muted)] bg-[var(--surface)]'
+          }`}
+        >
+          Activas ({activeDebts.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter('paid');
+            setExpandedId(null);
+          }}
+          className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition ${
+            statusFilter === 'paid'
+              ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
+              : 'border-[var(--border)] text-[var(--muted)] bg-[var(--surface)]'
+          }`}
+        >
+          {viewDir === 'lent' ? 'Cobradas' : 'Pagadas'} ({paidDebts.length})
+        </button>
+      </div>
+
       {/* Listado */}
-      {filteredDebts.length === 0 ? (
+      {visibleDebts.length === 0 ? (
         <div className="fintech-card rounded-3xl p-8 text-center">
           <p className="text-sm font-medium">
-            {viewDir === 'lent'
-              ? 'Nadie te debe dinero registrado'
-              : 'Sin deudas activas'}
+            {statusFilter === 'paid'
+              ? viewDir === 'lent'
+                ? 'Aún no tienes préstamos cobrados'
+                : 'Aún no tienes deudas pagadas'
+              : viewDir === 'lent'
+                ? 'Nadie te debe dinero registrado'
+                : 'Sin deudas activas'}
           </p>
           <p className="text-xs text-[var(--muted)] mt-1">
-            {viewDir === 'lent'
-              ? 'Registra aquí el dinero que prestas, el método de pago y lleva el control de sus abonos.'
-              : 'Agrega compras en cuotas (Cashea, Krece, Chollo...) o préstamos flexibles con familiares.'}
+            {statusFilter === 'paid'
+              ? 'Aquí se guardarán automáticamente cuando completes todas las cuotas o abonos.'
+              : viewDir === 'lent'
+                ? 'Registra aquí el dinero que prestas, el método de pago y lleva el control de sus abonos.'
+                : 'Agrega compras en cuotas (Cashea, Krece, Chollo...) o préstamos flexibles con familiares.'}
           </p>
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredDebts.map((debt) => {
+          {visibleDebts.map((debt) => {
             const isLent = getDir(debt) === 'lent';
             const isFlexible = debt.frequency === 'flexible';
             const debtInsts = installments
@@ -916,7 +981,7 @@ export default function DebtsSection({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <div className="text-right">
                         <p className="text-sm font-bold tabular-nums">
-                          {mask(fmt(remainingAmt, debt.currency))}
+                          {mask(fmt(debt.status === 'paid' ? debt.total_debt : remainingAmt, debt.currency))}
                         </p>
                         <p className="text-[10px] text-[var(--muted)] tabular-nums">
                           {isFlexible
@@ -1394,11 +1459,17 @@ export default function DebtsSection({
                       <select
                         value={frequency}
                         onChange={(e) =>
-                          setFrequency(e.target.value as 'biweekly' | 'monthly')
+                          setFrequency(
+                            e.target.value as
+                              | 'biweekly'
+                              | 'every_15_days'
+                              | 'monthly'
+                          )
                         }
                         className="fintech-input w-full rounded-2xl px-2 py-2.5 text-xs"
                       >
                         <option value="biweekly">14 días</option>
+                        <option value="every_15_days">15 días</option>
                         <option value="monthly">Mensual</option>
                       </select>
                     </div>

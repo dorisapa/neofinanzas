@@ -58,7 +58,11 @@ export interface Transaction {
   created_at: string;
 }
 
-export type DebtFrequency = 'biweekly' | 'monthly' | 'flexible';
+export type DebtFrequency =
+  | 'biweekly'
+  | 'every_15_days'
+  | 'monthly'
+  | 'flexible';
 export type DebtDirection = 'owed' | 'lent';
 
 export interface Debt {
